@@ -1,0 +1,5 @@
+# Configuração das Edge Functions do projeto.
+
+[functions.buscar-empresas]
+verify_jwt = true
+entrypoint = "./functions/buscar-empresas/index.ts"

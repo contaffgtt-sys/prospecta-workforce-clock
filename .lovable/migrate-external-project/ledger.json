@@ -1,0 +1,93 @@
+[
+  {
+    "capability": "code",
+    "source": "ZIP prospecta-ponto-pro-main (Vite + React Router, Bolt)",
+    "outcome": "migrate to TanStack Start routes",
+    "status": "verified (build, typecheck, sign-in screens)",
+    "next_action": "signed-in pages need a check with a real account"
+  },
+  {
+    "capability": "design",
+    "source": "tailwind.config.js + src/index.css (Tailwind v3)",
+    "outcome": "migrate tokens to Tailwind v4 in src/styles.css",
+    "status": "verified (build, typecheck, sign-in screens)",
+    "next_action": "signed-in pages need a check with a real account"
+  },
+  {
+    "capability": "schema",
+    "source": "supabase/migrations (7 tables, RLS)",
+    "outcome": "preserve on the user's existing Supabase project (explicit user request); SQL kept for reference in docs/supabase-original",
+    "status": "preserved",
+    "next_action": "none"
+  },
+  {
+    "capability": "records",
+    "source": "existing Supabase project",
+    "outcome": "preserve in place, nothing copied",
+    "status": "preserved",
+    "next_action": "none"
+  },
+  {
+    "capability": "auth identities",
+    "source": "Supabase Auth email/password",
+    "outcome": "preserve on existing Supabase project (explicit user request)",
+    "status": "preserved",
+    "next_action": "user adds the new app URLs to the Supabase Auth redirect list for password-reset links"
+  },
+  {
+    "capability": "authorization",
+    "source": "RLS policies + app_metadata admin role",
+    "outcome": "preserve (enforced by existing Supabase)",
+    "status": "preserved",
+    "next_action": "none"
+  },
+  {
+    "capability": "external providers",
+    "source": "Edge function buscar-empresas (OpenStreetMap) deployed on existing Supabase",
+    "outcome": "preserve; app keeps calling it; source kept in docs/supabase-original",
+    "status": "preserved",
+    "next_action": "none"
+  },
+  {
+    "capability": "uploaded file bytes",
+    "source": "none detected",
+    "outcome": "n/a",
+    "status": "n/a",
+    "next_action": "none"
+  },
+  {
+    "capability": "public endpoints, callbacks, webhooks, schedules",
+    "source": "none detected",
+    "outcome": "n/a",
+    "status": "n/a",
+    "next_action": "none"
+  },
+  {
+    "capability": "secrets",
+    "source": "only the publishable Supabase key, in code",
+    "outcome": "kept in src/lib/supabase.ts",
+    "status": "preserved",
+    "next_action": "none"
+  },
+  {
+    "capability": "payments",
+    "source": "not implemented in source (Planos page is static)",
+    "outcome": "page migrated as is",
+    "status": "n/a",
+    "next_action": "none"
+  },
+  {
+    "capability": "cutover",
+    "source": "old GitHub repo",
+    "outcome": "left untouched",
+    "status": "preserved",
+    "next_action": "none"
+  },
+  {
+    "capability": "verification",
+    "source": "",
+    "outcome": "build OK, typecheck OK, routing test passes, /login /cadastro /recuperar-senha /redefinir-senha render, guard redirects / to /login, live Supabase Auth answered a sign-in attempt",
+    "status": "partial",
+    "next_action": "signed-in flows need the user's own account"
+  }
+]
