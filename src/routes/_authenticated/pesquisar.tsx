@@ -1,4 +1,29 @@
 import { createFileRoute } from '@tanstack/react-router';
+import { useServerFn } from '@tanstack/react-start';
+import { useEffect, useState, type FormEvent } from 'react';
+import {
+  Search,
+  Filter,
+  Building2,
+  MapPin,
+  Plus,
+  Loader2,
+  CheckCircle2,
+  Globe,
+  Phone,
+  Mail,
+  Info,
+  BookmarkPlus,
+} from 'lucide-react';
+import { PageHeader } from '@/components/PageHeader';
+import { Panel } from '@/components/ui';
+import { supabase } from '@/lib/supabase';
+import { criarNotificacao } from '@/lib/notificacoes';
+import { registrarAtividade, registrarPesquisa } from '@/lib/atividades';
+import { buscarEmpresasExternas } from '@/lib/busca-empresas.functions';
+import { LISTA_UFS, type EmpresaExterna } from '@/lib/busca-empresas';
+import { inputClass, normalizarTexto } from '@/lib/leads';
+import { useConfigPlataforma } from '@/lib/plataforma';
 
 export const Route = createFileRoute('/_authenticated/pesquisar')({
   head: () => ({
@@ -14,14 +39,6 @@ export const Route = createFileRoute('/_authenticated/pesquisar')({
   component: PesquisarEmpresas,
 });
 
-import { useEffect, useState } from 'react';
-import { Search, Filter, Building2, MapPin, Plus, SlidersHorizontal, Loader2, CheckCircle2 } from 'lucide-react';
-import { PageHeader } from '@/components/PageHeader';
-import { Panel } from '@/components/ui';
-import { supabase } from '@/lib/supabase';
-import { criarNotificacao } from '@/lib/notificacoes';
-import { registrarAtividade, registrarPesquisa } from '@/lib/atividades';
-
 type Empresa = {
   id: string;
   nome: string;
@@ -29,156 +46,237 @@ type Empresa = {
   cidade: string | null;
   estado: string | null;
   porte: string | null;
+  site: string | null;
   score: number;
 };
-type EmpresaExterna = {
-  id: string;
-  nome: string;
-  categoria: string | null;
-  endereco: string | null;
-  bairro: string | null;
-  cidade: string | null;
-  estado: string | null;
-  cep: string | null;
-  telefone: string | null;
-  site: string | null;
-  latitude: number | null;
-  longitude: number | null;
-};
+
+type Situacao = 'salvando' | 'salva' | 'lead';
+
+function chaveEmpresa(nome: string, cidade: string | null): string {
+  return `${normalizarTexto(nome)}|${normalizarTexto(cidade)}`;
+}
+
+function observacoesDaFonte(e: EmpresaExterna): string | null {
+  const partes = [
+    e.endereco ? `Endereço: ${e.endereco}` : null,
+    e.bairro ? `Bairro: ${e.bairro}` : null,
+    e.cep ? `CEP: ${e.cep}` : null,
+    e.telefone ? `Telefone: ${e.telefone}` : null,
+    e.email ? `E-mail: ${e.email}` : null,
+  ].filter(Boolean);
+  if (partes.length === 0) return null;
+  return `${partes.join(' · ')} · Fonte: OpenStreetMap`;
+}
+
 function PesquisarEmpresas() {
+  const config = useConfigPlataforma();
+  const buscarNoServidor = useServerFn(buscarEmpresasExternas);
+
   const [empresas, setEmpresas] = useState<Empresa[]>([]);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState<string | null>(null);
   const [setor, setSetor] = useState('Todos');
   const [busca, setBusca] = useState('');
-  const [adicionadas, setAdicionadas] = useState<Set<string>>(new Set());
+  const [leadsCriados, setLeadsCriados] = useState<Set<string>>(new Set());
+
   const [cidade, setCidade] = useState('');
   const [estado, setEstado] = useState('');
   const [segmento, setSegmento] = useState('');
+  const [nomeExterno, setNomeExterno] = useState('');
   const [empresasExternas, setEmpresasExternas] = useState<EmpresaExterna[]>([]);
+  const [pesquisou, setPesquisou] = useState(false);
   const [buscando, setBuscando] = useState(false);
   const [erroBusca, setErroBusca] = useState<string | null>(null);
-  
-  // Estava declarada dentro de buscarEmpresasExternas no original e ficava fora de alcance do botão.
-async function adicionarEmpresaExterna(empresa: EmpresaExterna) {
-  setErroBusca(null);
+  const [situacoes, setSituacoes] = useState<Record<string, Situacao>>({});
 
-  const nomeCidade = empresa.cidade ?? cidade.trim();
-
-  let consulta = supabase
-    .from('empresas')
-    .select('id')
-    .eq('nome', empresa.nome)
-    .eq('cidade', nomeCidade);
-
-  consulta = empresa.estado
-    ? consulta.eq('estado', empresa.estado)
-    : consulta.is('estado', null);
-
-  const { data: existente, error: erroConsulta } = await consulta
-    .limit(1)
-    .maybeSingle();
-
-  if (erroConsulta) {
-    setErroBusca('Não foi possível verificar se a empresa já existe.');
-    return;
+  async function carregarEmpresas() {
+    const { data, error } = await supabase
+      .from('empresas')
+      .select('id, nome, setor, cidade, estado, porte, site, score')
+      .order('criado_em', { ascending: false })
+      .limit(500);
+    if (error) {
+      setErro('Não foi possível carregar as empresas.');
+      setEmpresas([]);
+    } else {
+      setErro(null);
+      setEmpresas((data as Empresa[] | null) ?? []);
+    }
+    setCarregando(false);
   }
 
-  let empresaId = existente?.id;
+  useEffect(() => {
+    void carregarEmpresas();
+  }, []);
 
-  if (!empresaId) {
-    const { data: novaEmpresa, error } = await supabase
-      .from('empresas')
-      .insert({
-        nome: empresa.nome,
-        setor: empresa.categoria,
-        cidade: nomeCidade,
-        estado: empresa.estado,
-        site: empresa.site,
-      })
-      .select('id')
-      .single();
+  function marcar(id: string, situacao: Situacao | null) {
+    setSituacoes((atual) => {
+      const novo = { ...atual };
+      if (situacao) novo[id] = situacao;
+      else delete novo[id];
+      return novo;
+    });
+  }
 
-    if (error || !novaEmpresa) {
-      setErroBusca('Não foi possível salvar a empresa.');
+  async function pesquisarExternas(e: FormEvent) {
+    e.preventDefault();
+    if (buscando) return;
+    if (cidade.trim().length < 2) {
+      setErroBusca('Informe a cidade para pesquisar.');
       return;
     }
 
-    empresaId = novaEmpresa.id;
-  }
+    setBuscando(true);
+    setErroBusca(null);
+    setEmpresasExternas([]);
+    setPesquisou(false);
 
-  const { error: erroLead } = await supabase
-    .from('leads')
-    .insert({
-      nome: `Contato — ${empresa.nome}`,
-      empresa_id: empresaId,
-      telefone: empresa.telefone,
-    });
-
-  if (erroLead) {
-    setErroBusca('Empresa salva, mas não foi possível criar o lead.');
-    return;
-  }
-
-  setAdicionadas((prev) => new Set(prev).add(empresa.id));
-  setErroBusca(null);
-}
-
-async function buscarEmpresasExternas() {
- 
- if (!cidade.trim()) {
-    setErroBusca('Informe a cidade para pesquisar.');
-    return;
-  }
-
-  setBuscando(true);
-  setErroBusca(null);
-  setEmpresasExternas([]);
-
-  const { data, error } = await supabase.functions.invoke(
-    'buscar-empresas',
-    {
-      body: {
-        cidade: cidade.trim(),
-        estado: estado.trim(),
-        segmento: segmento.trim(),
-        nome: busca.trim(),
-      },
-    }
-  );
-
-  setBuscando(false);
-
-  if (error) {
-    setErroBusca('Não foi possível pesquisar. Verifique se a função está publicada.');
-    return;
-  }
-
-  if (data?.error) {
-    setErroBusca(data.error);
-    return;
-  }
-
-  setEmpresasExternas(data?.resultados ?? []);
-}
-
-useEffect(() => {
-    (async () => {
-      const { data, error } = await supabase
-        .from('empresas')
-        .select('*')
-        .order('criado_em', { ascending: false })
-        .limit(200);
-      if (error) {
-        setErro('Não foi possível carregar as empresas.');
-        setEmpresas([]);
-      } else {
-        setErro(null);
-        setEmpresas(data ?? []);
+    try {
+      const { data: sessao } = await supabase.auth.getSession();
+      const token = sessao.session?.access_token;
+      if (!token) {
+        setErroBusca('Sua sessão expirou. Entre novamente para pesquisar.');
+        return;
       }
-      setCarregando(false);
-    })();
-  }, []);
+      const resposta = await buscarNoServidor({
+        data: {
+          cidade: cidade.trim(),
+          estado: estado.trim(),
+          segmento: segmento.trim(),
+          nome: nomeExterno.trim(),
+          limite: config.limite_resultados_pesquisa,
+        },
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!resposta.ok) {
+        setErroBusca(resposta.erro);
+        return;
+      }
+      setEmpresasExternas(resposta.resultados);
+      setPesquisou(true);
+      const termo = [cidade.trim(), estado.trim(), segmento.trim(), nomeExterno.trim()]
+        .filter(Boolean)
+        .join(' · ');
+      await registrarPesquisa(`Busca externa: ${termo}`, resposta.resultados.length);
+    } catch {
+      setErroBusca('Não foi possível pesquisar agora. Verifique sua conexão e tente novamente.');
+    } finally {
+      setBuscando(false);
+    }
+  }
+
+  /** Devolve o UUID da empresa na conta do usuário, criando-a só se ainda não existir. */
+  async function garantirEmpresa(ext: EmpresaExterna): Promise<string | null> {
+    const cidadeEmpresa = ext.cidade ?? cidade.trim();
+    const local = empresas.find((e) => chaveEmpresa(e.nome, e.cidade) === chaveEmpresa(ext.nome, cidadeEmpresa));
+    if (local) return local.id;
+
+    const { data: existente, error: erroConsulta } = await supabase
+      .from('empresas')
+      .select('id')
+      .eq('nome', ext.nome)
+      .eq('cidade', cidadeEmpresa)
+      .limit(1)
+      .maybeSingle();
+    if (erroConsulta) {
+      setErroBusca('Não foi possível verificar se a empresa já existe.');
+      return null;
+    }
+    if (existente) return (existente as { id: string }).id;
+
+    const { data: nova, error } = await supabase
+      .from('empresas')
+      .insert({
+        nome: ext.nome,
+        setor: ext.categoria,
+        cidade: cidadeEmpresa,
+        estado: ext.estado,
+        site: ext.site,
+        observacoes: observacoesDaFonte(ext),
+      })
+      .select('id')
+      .single();
+    if (error || !nova) {
+      setErroBusca('Não foi possível salvar a empresa.');
+      return null;
+    }
+    await registrarAtividade('empresa', 'Empresa adicionada', `${ext.nome} — ${cidadeEmpresa}`);
+    await carregarEmpresas();
+    return (nova as { id: string }).id;
+  }
+
+  async function salvarEmpresa(ext: EmpresaExterna) {
+    setErroBusca(null);
+    marcar(ext.id, 'salvando');
+    const id = await garantirEmpresa(ext);
+    marcar(ext.id, id ? 'salva' : null);
+  }
+
+  /** Cria um lead ligado à empresa, a menos que ela já tenha um contato genérico. */
+  async function criarLeadDaEmpresa(
+    empresaId: string,
+    nomeEmpresa: string,
+    contato: { telefone: string | null; email: string | null },
+  ): Promise<'criado' | 'existente' | 'erro'> {
+    const nomeLead = `Contato — ${nomeEmpresa}`;
+    const { data: existente, error: erroConsulta } = await supabase
+      .from('leads')
+      .select('id')
+      .eq('empresa_id', empresaId)
+      .eq('nome', nomeLead)
+      .limit(1)
+      .maybeSingle();
+    if (erroConsulta) return 'erro';
+    if (existente) return 'existente';
+
+    const { error } = await supabase.from('leads').insert({
+      nome: nomeLead,
+      empresa_id: empresaId,
+      telefone: contato.telefone,
+      email: contato.email,
+      canal: contato.telefone && !contato.email ? 'telefone' : 'email',
+    });
+    if (error) return 'erro';
+
+    await criarNotificacao(
+      'Novo lead adicionado',
+      `A empresa “${nomeEmpresa}” foi adicionada à sua lista de leads.`,
+      'lead',
+    );
+    await registrarAtividade('lead', 'Lead criado a partir de pesquisa', nomeEmpresa);
+    return 'criado';
+  }
+
+  async function adicionarExternaAosLeads(ext: EmpresaExterna) {
+    setErroBusca(null);
+    const anterior = situacoes[ext.id] ?? null;
+    marcar(ext.id, 'salvando');
+    const empresaId = await garantirEmpresa(ext);
+    if (!empresaId) {
+      marcar(ext.id, anterior === 'salvando' ? null : anterior);
+      return;
+    }
+    const resultado = await criarLeadDaEmpresa(empresaId, ext.nome, {
+      telefone: ext.telefone,
+      email: ext.email,
+    });
+    if (resultado === 'erro') {
+      setErroBusca('Empresa salva, mas não foi possível criar o lead.');
+      marcar(ext.id, 'salva');
+      return;
+    }
+    marcar(ext.id, 'lead');
+  }
+
+  async function adicionarAosLeads(empresa: Empresa) {
+    const resultado = await criarLeadDaEmpresa(empresa.id, empresa.nome, { telefone: null, email: null });
+    if (resultado === 'erro') {
+      setErro('Não foi possível adicionar aos leads. Tente novamente.');
+      return;
+    }
+    setErro(null);
+    setLeadsCriados((prev) => new Set(prev).add(empresa.id));
+  }
 
   const setoresDisponiveis = [
     'Todos',
@@ -187,178 +285,270 @@ useEffect(() => {
 
   const resultados = empresas.filter((r) => {
     const combinaSetor = setor === 'Todos' || r.setor === setor;
-    const termo = busca.trim().toLowerCase();
+    const termo = normalizarTexto(busca);
     const combinaBusca =
       termo === '' ||
-      r.nome.toLowerCase().includes(termo) ||
-      (r.cidade ?? '').toLowerCase().includes(termo);
+      normalizarTexto(r.nome).includes(termo) ||
+      normalizarTexto(r.cidade).includes(termo);
     return combinaSetor && combinaBusca;
   });
 
-  async function adicionarAosLeads(empresa: Empresa) {
-    const { error } = await supabase
-      .from('leads')
-      .insert({ nome: `Contato — ${empresa.nome}`, empresa_id: empresa.id });
-    if (error) {
-      setErro('Não foi possível adicionar aos leads. Tente novamente.');
-      return;
-    }
-    await criarNotificacao(
-      'Novo lead adicionado',
-      `A empresa “${empresa.nome}” foi adicionada à sua lista de leads.`,
-      'lead'
-    );
-    await registrarAtividade('lead', 'Lead criado a partir de pesquisa', empresa.nome);
-    setAdicionadas((prev) => new Set(prev).add(empresa.id));
-  }
-
   async function aplicarFiltros() {
     await registrarPesquisa(
-      [busca.trim(), setor !== 'Todos' ? `setor: ${setor}` : null].filter(Boolean).join(' · ') || 'Todas as empresas',
-      resultados.length
+      [busca.trim(), setor !== 'Todos' ? `setor: ${setor}` : null].filter(Boolean).join(' · ') ||
+        'Todas as empresas',
+      resultados.length,
     );
   }
+
+  const chavesSalvas = new Set(empresas.map((e) => chaveEmpresa(e.nome, e.cidade)));
 
   return (
     <>
       <PageHeader
         title="Pesquisar empresas"
-        subtitle="Encontre empresas salvas na sua conta por setor e localização."
+        subtitle="Busque empresas em fontes públicas por cidade, estado, segmento e nome, e salve as que interessam na sua conta."
       />
 
-      <Panel title="Busca externa de empresas">
-  <div className="space-y-3">
-    <input
-      value={cidade}
-      onChange={(e) => setCidade(e.target.value)}
-      placeholder="Digite a cidade"
-      className="w-full rounded-lg border border-neon-500/20 bg-base-900 p-3 text-sm text-white"
-    />
+      <Panel title="Busca externa de empresas" action={<Globe size={16} className="text-neon-400" />}>
+        {!config.pesquisa_externa_ativa ? (
+          <p className="text-sm text-amber-300">
+            A pesquisa externa foi desativada temporariamente pelo administrador da plataforma.
+          </p>
+        ) : (
+          <form onSubmit={pesquisarExternas} className="space-y-4" noValidate>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="busca-cidade" className="mb-1.5 block text-xs font-medium text-gray-400">
+                  Cidade *
+                </label>
+                <input
+                  id="busca-cidade"
+                  value={cidade}
+                  onChange={(e) => setCidade(e.target.value)}
+                  placeholder="Ex.: Porto Alegre"
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label htmlFor="busca-estado" className="mb-1.5 block text-xs font-medium text-gray-400">
+                  Estado
+                </label>
+                <select
+                  id="busca-estado"
+                  value={estado}
+                  onChange={(e) => setEstado(e.target.value)}
+                  className={inputClass}
+                >
+                  <option value="" className="bg-base-800">
+                    Todos os estados
+                  </option>
+                  {LISTA_UFS.map((uf) => (
+                    <option key={uf} value={uf} className="bg-base-800">
+                      {uf}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="busca-segmento" className="mb-1.5 block text-xs font-medium text-gray-400">
+                  Segmento
+                </label>
+                <input
+                  id="busca-segmento"
+                  value={segmento}
+                  onChange={(e) => setSegmento(e.target.value)}
+                  placeholder="Ex.: restaurantes, farmácias, imobiliárias"
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label htmlFor="busca-nome" className="mb-1.5 block text-xs font-medium text-gray-400">
+                  Nome da empresa
+                </label>
+                <input
+                  id="busca-nome"
+                  value={nomeExterno}
+                  onChange={(e) => setNomeExterno(e.target.value)}
+                  placeholder="Opcional"
+                  className={inputClass}
+                />
+              </div>
+            </div>
 
-    <input
-      value={estado}
-      onChange={(e) => setEstado(e.target.value)}
-      placeholder="Estado (ex.: RS)"
-      className="w-full rounded-lg border border-neon-500/20 bg-base-900 p-3 text-sm text-white"
-    />
+            <button
+              type="submit"
+              disabled={buscando}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-neon-600 px-4 py-2.5 text-sm font-semibold text-white shadow-glow-sm transition-all duration-200 hover:bg-neon-500 hover:shadow-glow disabled:opacity-60 sm:w-auto"
+            >
+              {buscando ? <Loader2 size={16} className="animate-spin" /> : <Search size={16} />}
+              {buscando ? 'Pesquisando...' : 'Pesquisar empresas'}
+            </button>
 
-    <input
-      value={segmento}
-      onChange={(e) => setSegmento(e.target.value)}
-      placeholder="Segmento (ex.: restaurantes)"
-      className="w-full rounded-lg border border-neon-500/20 bg-base-900 p-3 text-sm text-white"
-    />
+            {buscando && (
+              <p className="text-xs text-gray-500">
+                A consulta à fonte pública pode levar até um minuto em cidades grandes.
+              </p>
+            )}
+            {erroBusca && (
+              <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">
+                {erroBusca}
+              </div>
+            )}
 
-    <button
-      onClick={buscarEmpresasExternas}
-      disabled={buscando}
-      className="w-full rounded-lg bg-neon-500 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50"
-    >
-      {buscando ? 'Pesquisando...' : 'Pesquisar empresas'}
-    </button>
+            <p className="flex items-start gap-2 text-xs text-gray-500">
+              <Info size={13} className="mt-0.5 shrink-0" />
+              Os dados vêm do OpenStreetMap, uma base pública e colaborativa. Nem todas as empresas
+              estão cadastradas nela, e telefone, e-mail e site só aparecem quando informados na fonte.
+            </p>
+          </form>
+        )}
+      </Panel>
 
-    {erroBusca && (
-      <p className="text-sm text-red-400">{erroBusca}</p>
-    )}
-  </div>
-</Panel>
+      {pesquisou && (
+        <div className="mt-6">
+          <Panel title={`${empresasExternas.length} empresas encontradas na busca externa`}>
+            {empresasExternas.length === 0 ? (
+              <p className="py-6 text-center text-sm text-gray-500">
+                Nenhuma empresa encontrada. Confira o nome da cidade e o estado, ou tente outro segmento.
+              </p>
+            ) : (
+              <ul className="divide-y divide-neon-500/10">
+                {empresasExternas.map((empresa) => {
+                  const situacao = situacoes[empresa.id];
+                  const jaSalva =
+                    situacao === 'salva' ||
+                    situacao === 'lead' ||
+                    chavesSalvas.has(chaveEmpresa(empresa.nome, empresa.cidade));
+                  return (
+                    <li
+                      key={empresa.id}
+                      className="flex flex-col gap-3 py-4 first:pt-0 last:pb-0 sm:flex-row sm:items-start sm:justify-between"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-white">{empresa.nome}</p>
+                        <div className="mt-1 space-y-1 text-xs text-gray-400">
+                          {empresa.categoria && <p className="text-neon-300">{empresa.categoria}</p>}
+                          <p className="flex items-start gap-1.5">
+                            <MapPin size={12} className="mt-0.5 shrink-0" />
+                            <span>
+                              {[
+                                empresa.endereco,
+                                empresa.bairro,
+                                [empresa.cidade, empresa.estado].filter(Boolean).join(' - '),
+                                empresa.cep,
+                              ]
+                                .filter(Boolean)
+                                .join(', ')}
+                            </span>
+                          </p>
+                          {empresa.telefone && (
+                            <p className="flex items-center gap-1.5">
+                              <Phone size={12} className="shrink-0" /> {empresa.telefone}
+                            </p>
+                          )}
+                          {empresa.email && (
+                            <p className="flex items-center gap-1.5">
+                              <Mail size={12} className="shrink-0" /> {empresa.email}
+                            </p>
+                          )}
+                          {empresa.site && (
+                            <p className="flex items-center gap-1.5">
+                              <Globe size={12} className="shrink-0" />
+                              <a
+                                href={empresa.site}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="truncate text-neon-400 underline"
+                              >
+                                {empresa.site}
+                              </a>
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 flex-wrap gap-2 sm:justify-end">
+                        <button
+                          onClick={() => salvarEmpresa(empresa)}
+                          disabled={jaSalva || situacao === 'salvando'}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-base-600 px-3 py-1.5 text-xs font-medium text-gray-300 transition-all duration-200 hover:border-neon-500/40 hover:text-white disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          {jaSalva ? <CheckCircle2 size={13} /> : <BookmarkPlus size={13} />}
+                          {jaSalva ? 'Empresa salva' : 'Salvar empresa'}
+                        </button>
+                        <button
+                          onClick={() => adicionarExternaAosLeads(empresa)}
+                          disabled={situacao === 'lead' || situacao === 'salvando'}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-neon-500/30 bg-neon-500/10 px-3 py-1.5 text-xs font-medium text-neon-300 transition-all duration-200 hover:bg-neon-500/20 hover:shadow-glow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          {situacao === 'salvando' ? (
+                            <Loader2 size={13} className="animate-spin" />
+                          ) : situacao === 'lead' ? (
+                            <CheckCircle2 size={13} />
+                          ) : (
+                            <Plus size={13} />
+                          )}
+                          {situacao === 'lead' ? 'Adicionada aos leads' : 'Adicionar aos leads'}
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </Panel>
+        </div>
+      )}
 
       {erro && (
-        <div className="mb-4 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">
+        <div className="mt-6 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">
           {erro}
         </div>
       )}
 
-      <Panel title="Filtros" action={<Filter size={16} className="text-neon-400" />}>
-        <div className="space-y-5">
-          <div className="relative">
-            <Search
-              size={17}
-              className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-500"
-            />
-            <input
-              value={busca}
-              onChange={(e) => setBusca(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  aplicarFiltros();
-                }
-              }}
-              type="text"
-              placeholder="Buscar por nome ou cidade... (Enter registra a pesquisa)"
-              className="w-full rounded-lg border border-neon-500/20 bg-base-900/80 py-2.5 pl-10 pr-4 text-sm text-gray-200 placeholder:text-gray-500 outline-none transition-all duration-200 focus:border-neon-500/60 focus:shadow-glow-sm"
-            />
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            {setoresDisponiveis.map((s) => (
-              <button
-                key={s}
-                onClick={() => setSetor(s)}
-                className={[
-                  'rounded-full px-3.5 py-1.5 text-xs font-medium transition-all duration-200 border',
-                  setor === s
-                    ? 'bg-neon-500/20 border-neon-500/50 text-neon-300 shadow-glow-sm'
-                    : 'border-base-600 text-gray-400 hover:text-white hover:border-neon-500/40',
-                ].join(' ')}
-              >
-                {s}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex items-center gap-2 text-xs text-gray-500">
-            <SlidersHorizontal size={13} />
-            A integração com fontes externas de empresas (busca automática) chegará em breve.
-          </div>
-        </div>
-      </Panel>
-
-{empresasExternas.length > 0 && (
-  <div className="mt-6">
-    <Panel title={`${empresasExternas.length} empresas externas encontradas`}>
-      <ul className="divide-y divide-neon-500/10">
-        {empresasExternas.map((empresa) => (
-          <li key={empresa.id} className="py-4">
-            <p className="text-sm font-medium text-white">
-              {empresa.nome}
-            </p>
-
-            <div className="mt-1 space-y-1 text-xs text-gray-400">
-              {empresa.categoria && <p>Categoria: {empresa.categoria}</p>}
-              {empresa.endereco && <p>Endereço: {empresa.endereco}</p>}
-              {empresa.bairro && <p>Bairro: {empresa.bairro}</p>}
-              <p>
-                {[empresa.cidade, empresa.estado].filter(Boolean).join(', ')}
-              </p>
-              {empresa.telefone && <p>Telefone: {empresa.telefone}</p>}
-              {empresa.site && (
-                <p>
-                  Site: <a href={empresa.site} target="_blank" rel="noreferrer" className="text-neon-400 underline">{empresa.site}</a>
-                </p>
-             )}
-
-<button
-  onClick={() => adicionarEmpresaExterna(empresa)}
-  disabled={adicionadas.has(empresa.id)}
-  className="mt-3 rounded-lg border border-neon-500/30 bg-neon-500/10 px-3 py-2 text-xs font-medium text-neon-300 disabled:opacity-50"
->
-  {adicionadas.has(empresa.id)
-    ? 'Adicionada aos leads'
-    : 'Adicionar aos leads'}
-</button>
-
+      <div className="mt-6">
+        <Panel title="Empresas salvas na sua conta" action={<Filter size={16} className="text-neon-400" />}>
+          <div className="space-y-5">
+            <div className="relative">
+              <Search size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-500" />
+              <input
+                value={busca}
+                onChange={(e) => setBusca(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void aplicarFiltros();
+                  }
+                }}
+                type="text"
+                aria-label="Buscar nas empresas salvas"
+                placeholder="Buscar por nome ou cidade... (Enter registra a pesquisa)"
+                className="w-full rounded-lg border border-neon-500/20 bg-base-900/80 py-2.5 pl-10 pr-4 text-sm text-gray-200 placeholder:text-gray-500 outline-none transition-all duration-200 focus:border-neon-500/60 focus:shadow-glow-sm"
+              />
             </div>
-          </li>
-        ))}
-      </ul>
-    </Panel>
-  </div>
-)}
+
+            <div className="flex flex-wrap gap-2">
+              {setoresDisponiveis.map((s) => (
+                <button
+                  key={s}
+                  onClick={() => setSetor(s)}
+                  className={[
+                    'rounded-full px-3.5 py-1.5 text-xs font-medium transition-all duration-200 border',
+                    setor === s
+                      ? 'bg-neon-500/20 border-neon-500/50 text-neon-300 shadow-glow-sm'
+                      : 'border-base-600 text-gray-400 hover:text-white hover:border-neon-500/40',
+                  ].join(' ')}
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
+          </div>
+        </Panel>
+      </div>
 
       <div className="mt-6">
-        <Panel title={carregando ? 'Carregando...' : `${resultados.length} empresas encontradas`}>
+        <Panel title={carregando ? 'Carregando...' : `${resultados.length} empresas salvas`}>
           {carregando && (
             <div className="flex justify-center py-10">
               <Loader2 size={24} className="text-neon-400 animate-spin" />
@@ -369,7 +559,9 @@ useEffect(() => {
             <div className="py-10 text-center">
               <CheckCircle2 size={28} className="mx-auto text-neon-500/50" />
               <p className="mt-3 text-sm text-gray-500">
-                Nenhuma empresa encontrada. Cadastre empresas manualmente em uma próxima etapa.
+                {empresas.length === 0
+                  ? 'Nenhuma empresa salva ainda. Use a busca externa acima para encontrar e salvar empresas.'
+                  : 'Nenhuma empresa salva corresponde aos filtros.'}
               </p>
             </div>
           )}
@@ -406,12 +598,12 @@ useEffect(() => {
                     )}
                     <button
                       onClick={() => adicionarAosLeads(r)}
-                      disabled={adicionadas.has(r.id)}
+                      disabled={leadsCriados.has(r.id)}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-neon-500/30 bg-neon-500/10 px-3 py-1.5 text-xs font-medium text-neon-300 transition-all duration-200 hover:bg-neon-500/20 hover:shadow-glow-sm disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                      {adicionadas.has(r.id) ? (
+                      {leadsCriados.has(r.id) ? (
                         <>
-                          <CheckCircle2 size={13} /> Adicionada
+                          <CheckCircle2 size={13} /> Nos seus leads
                         </>
                       ) : (
                         <>

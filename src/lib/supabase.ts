@@ -1,8 +1,8 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { SUPABASE_PUBLISHABLE_KEY, SUPABASE_URL } from '@/lib/supabase-config';
 
-// Mesmo projeto Supabase do repositório original (chave publicável, segura no navegador).
-const supabaseUrl = 'https://neexvcumkcjoieofhcvy.supabase.co';
-const supabaseAnonKey = 'sb_publishable_DdwGZLtrg1Ih82CnvSKFFA_av1f5WHM';
+const supabaseUrl = SUPABASE_URL;
+const supabaseAnonKey = SUPABASE_PUBLISHABLE_KEY;
 
 let cliente: SupabaseClient | undefined;
 
